@@ -20,7 +20,8 @@
   },
   "start": {
     "program": [
-      "godzilla_ste_recomp.exe"
+      "godzilla_ste_recomp.exe",
+      "godzilla_ste_recomp"
     ],
     "args": [
       "--game",
@@ -31,7 +32,8 @@
   },
   "prepare": {
     "program": [
-      "godzilla_ste_recomp.exe"
+      "godzilla_ste_recomp.exe",
+      "godzilla_ste_recomp"
     ],
     "args": [
       "--prepare",
@@ -377,23 +379,49 @@
       "in": "args"
     },
     {
+      "id": "renderer",
+      "label": "Renderer",
+      "in": "args",
+      "help": "How the game draws. Default is Direct3D 11 on Windows and Vulkan on Linux and the Steam Deck. Vulkan on Windows is new and for testing. Software draws on the processor: slow, but it works when the graphics driver doesn't.",
+      "choices": [
+        {
+          "label": "Default",
+          "args": []
+        },
+        {
+          "label": "Vulkan",
+          "args": [
+            "--renderer",
+            "vulkan"
+          ]
+        },
+        {
+          "label": "Software (slow)",
+          "args": [
+            "--renderer",
+            "software"
+          ]
+        }
+      ]
+    },
+    {
       "id": "movies",
       "label": "Movies",
       "in": "args",
-      "help": "The intro, story and credits movies. Playing them needs ffmpeg.exe in the game's folder or on PATH; without it they are skipped.",
+      "help": "The intro, story and credits movies, played by the game's own movie player.",
       "choices": [
-        {
-          "label": "Skip",
-          "args": [
-            "--movies",
-            "0"
-          ]
-        },
         {
           "label": "Play",
           "args": [
             "--movies",
             "1"
+          ]
+        },
+        {
+          "label": "Skip",
+          "args": [
+            "--movies",
+            "0"
           ]
         }
       ]
@@ -466,5 +494,10 @@
       "help": "Shaders the game has built, so later starts don't stutter. Clearing only helps if graphics look wrong after an update.",
       "clear": "install/shader_cache"
     }
-  ]
+  ],
+  "system": {
+    "linux": {
+      "glibc": "2.31"
+    }
+  }
 }

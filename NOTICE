@@ -1,0 +1,32 @@
+Godzilla: Save the Earth static recompilation
+Copyright (C) 2026 JLAgamer
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE for the full text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this program, or any covered work, by linking or combining it
+with Recomp Achievements (https://github.com/elripalda/RecompAchievements),
+or a modified version of it, containing parts covered by the terms of the
+Recomp Achievements License, the licensors of this program grant you
+additional permission to convey the resulting work. Corresponding Source for
+a non-source form of such a combination shall include the source code for the
+parts of Recomp Achievements used as well as that of the covered work.
+
+---
+
+patches/xboxrecomp-v0.17.0.patch modifies xboxrecomp
+(https://github.com/sp00nznet/xboxrecomp), which is MIT licensed
+(Copyright (c) 2026 sp00nz). The patch is offered under that same MIT license,
+so it can go back into xboxrecomp.
+
+This license covers the source in this repository only. Godzilla: Save the
+Earth and its code and assets belong to their respective owners and are not
+included or licensed here.

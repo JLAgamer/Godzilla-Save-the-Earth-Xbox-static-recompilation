@@ -168,7 +168,8 @@ next to the program, it keeps saves in the program's `saves\` folder too. `.\pac
 
 ## License
 
-MIT for the code in this repository (see `LICENSE`).
+GPL v3 or later for the code in this repository (see `LICENSE`), with an added permission to link
+Recomp Achievements, and the toolkit patch under xboxrecomp's MIT license (both in `NOTICE`).
 
 *Godzilla: Save the Earth* is © its respective owners (Atari, Pipeworks Software, Toho). This project is not
 affiliated with or endorsed by them. The repository contains none of their code or assets; release builds

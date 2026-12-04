@@ -5,7 +5,7 @@
 .DESCRIPTION
   The zip holds the program, SDL3.dll (controllers), recomplauncher.json (so
   RecompLauncher can set the game up and start it), the button-icon drawings
-  in textures_ps\, README.md, LICENSE and the libraries' licenses. Nothing from the game disc goes in: no game\ folder, no mods\
+  in textures_ps\, README.md, LICENSE, NOTICE and the libraries' licenses. Nothing from the game disc goes in: no game\ folder, no mods\
   (those are built from the player's own ControlRoom.bdl, by setup.ps1 or by
   "godzilla_ste_recomp.exe --prepare --game <disc>").
 
@@ -35,6 +35,7 @@ Copy-Item $Exe $Stage
 Copy-Item (Join-Path $Root "recomplauncher.json") $Stage
 Copy-Item (Join-Path $Root "README.md") $Stage
 Copy-Item (Join-Path $Root "LICENSE") $Stage
+Copy-Item (Join-Path $Root "NOTICE") $Stage
 Copy-Item -Recurse (Join-Path $Root "textures_ps") (Join-Path $Stage "textures_ps")
 
 # Play.bat for players without a launcher: drag the disc image (or the

@@ -1,8 +1,19 @@
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index a6a3657..00225ed 100644
+index a6a3657..653a18b 100644
 --- a/src/apu/apu_core.c
 +++ b/src/apu/apu_core.c
-@@ -139,6 +139,49 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
+@@ -19,6 +19,10 @@
+  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <stdarg.h>
++#if defined(_WIN32)
++#include <io.h>         /* _get_osfhandle (apu_log) */
++#endif
+ #include "apu_state.h"
+ #include "apu.h"
+ #include "apu_xaudio2.h"
+@@ -139,6 +143,52 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
   * where the host mapped RAM) or "wrap" (above the mapping, folded into the
   * low 64 MB). A voice reading noise from "wrap" or "hiwin" is the address
   * resolution, not the decoder. */
@@ -21,11 +32,14 @@ index a6a3657..00225ed 100644
 + * rules. RECOMP_APU_HEAP_SAMPLES=0: plain rules for samples too. */
 +uint8_t *mcpx_apu_phys_sample(uint64_t addr)
 +{
-+    static int on = -1;
++    static int on = -1, trace = -1;
 +    uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
 +    if (on < 0) {
 +        const char *e = getenv("RECOMP_APU_HEAP_SAMPLES");
 +        on = !(e && e[0] == '0');
++        /* Read once: this runs for every sample of every voice, and getenv
++         * on each one cost a third of a core in Godzilla's fights. */
++        trace = getenv("RECOMP_APU_TRACE") != NULL;
 +    }
 +    if (on && a < (64u << 20) && xbox_ContiguousPageMap()[a >> 12]
 +            && !xbox_PhysRamNamedAt(a) && xbox_HeapLiveAt(a)) {
@@ -35,7 +49,7 @@ index a6a3657..00225ed 100644
 +        return g_apu_ram_ptr + a;
 +    }
 +    if (on && a < (64u << 20) && xbox_ContiguousPageMap()[a >> 12] && !xbox_PhysRamNamedAt(a)
-+            && getenv("RECOMP_APU_TRACE")) {
++            && trace) {
 +        /* Diagnostics: sample data read from the window; what does the heap say? */
 +        static uint8_t seen[(64u << 20) >> 16];
 +        if (!seen[a >> 16]) {
@@ -52,7 +66,256 @@ index a6a3657..00225ed 100644
  const char *mcpx_apu_phys_class(uint64_t addr)
  {
      uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
-@@ -1501,6 +1544,29 @@ uint64_t mcpx_apu_mmio_read(MCPXAPUState *d, uint64_t addr, unsigned int size)
+@@ -163,6 +213,43 @@ int apu_env_on(const char *name)
+     return e && *e && *e != '0';
+ }
+ 
++/* A log line from the frame thread. fprintf(stderr) takes the C runtime's
++ * stream lock, which the title's threads hold for their own (many) log
++ * lines; on a busy PC with few cores the frame thread, raised above them,
++ * waited 20-110 ms for it behind a holder that could not get a core, and
++ * the device ran dry. The line is formatted here and written to the handle
++ * in one call, with no CRT lock. */
++void apu_log(const char *fmt, ...)
++{
++    char buf[512];
++    va_list ap;
++    int n;
++
++    va_start(ap, fmt);
++    n = vsnprintf(buf, sizeof(buf), fmt, ap);
++    va_end(ap);
++    if (n <= 0)
++        return;
++    if (n >= (int)sizeof(buf))
++        n = (int)sizeof(buf) - 1;
++#if defined(_WIN32)
++    {
++        /* The handle behind the CRT's stderr, so a freopen (the game's
++         * --log) is followed; GetStdHandle is not updated by one in a GUI
++         * program. stderr is unbuffered, so nothing is held back to
++         * reorder against. */
++        DWORD wrote;
++        HANDLE h = (HANDLE)_get_osfhandle(_fileno(stderr));
++        if (h && h != INVALID_HANDLE_VALUE)
++            WriteFile(h, buf, (DWORD)n, &wrote, NULL);
++        else
++            fwrite(buf, 1, (size_t)n, stderr);
++    }
++#else
++    fwrite(buf, 1, (size_t)n, stderr);
++#endif
++}
++
+ /* RECOMP_APU_TRACE register lines, read once: every MMIO access tests it. */
+ static int apu_mmio_trace(void)
+ {
+@@ -721,7 +808,7 @@ static void hs_trap(bool trapped)
+         if (dur > g_hs.trap_max_us)
+             g_hs.trap_max_us = dur;
+         if (dur > 20000)
+-            fprintf(stderr, "[AUDIO-HOST] trap spell %.1f ms ending at wav=%llu\n",
++            apu_log("[AUDIO-HOST] trap spell %.1f ms ending at wav=%llu\n",
+                     dur / 1000.0, (unsigned long long)g_hs.submitted);
+         g_hs.trap_start_us = 0;
+     }
+@@ -767,7 +854,7 @@ static void hs_submit(int n, int ok, int q)
+      * at, pauses included. */
+     if (!g_hs.first_submit_us) {
+         g_hs.first_submit_us = now;
+-        fprintf(stderr, "[APU] first submit t=%.6f\n", now / 1e6);
++        apu_log("[APU] first submit t=%.6f\n", now / 1e6);
+     }
+     if (g_hs.acct.t0_us == 0) {
+         apu_starve_rebase(&g_hs.acct, now, played);
+@@ -791,17 +878,17 @@ static void hs_submit(int n, int ok, int q)
+     if (lost) {
+         g_hs.starves++;
+         g_hs.starved_ms += lost / 48.0;
+-        fprintf(stderr, "[AUDIO-HOST] starve wav=%llu ms=%.1f queued=%d gap_ms=%.1f trapped=%d\n",
++        apu_log("[AUDIO-HOST] starve wav=%llu ms=%.1f queued=%d gap_ms=%.1f trapped=%d\n",
+                 (unsigned long long)g_hs.submitted, lost / 48.0, q, gap / 1000.0,
+                 g_hs.trap_start_us != 0);
+     }
+     g_hs.submitted += (uint64_t)n;
+     if (!ok && g_hs.refused++ < 100)
+-        fprintf(stderr, "[AUDIO-HOST] refused wav=%llu queued=%d\n",
++        apu_log("[AUDIO-HOST] refused wav=%llu queued=%d\n",
+                 (unsigned long long)g_hs.submitted, q);
+ 
+     if (now >= g_hs.next_report_us) {
+-        fprintf(stderr, "[AUDIO-HOST] wav=%llu played=%llu starves=%u starved_ms=%.1f pending_ms=%.1f"
++        apu_log("[AUDIO-HOST] wav=%llu played=%llu starves=%u starved_ms=%.1f pending_ms=%.1f"
+                 " deficit=%lld refused=%u gap_max_ms=%.1f q_min=%d trap_spells=%u trap_long=%u"
+                 " trap_max_ms=%.1f underruns=%u\n",
+                 (unsigned long long)g_hs.submitted, (unsigned long long)played,
+@@ -810,7 +897,7 @@ static void hs_submit(int n, int ok, int q)
+                 g_hs.refused, g_hs.gap_max_us / 1000.0, g_hs.q_min,
+                 g_hs.trap_spells, g_hs.trap_long, g_hs.trap_max_us / 1000.0,
+                 xa2_underruns());
+-        fprintf(stderr, "[APU] last submit t=%.6f samples=%llu\n", now / 1e6,
++        apu_log("[APU] last submit t=%.6f samples=%llu\n", now / 1e6,
+                 (unsigned long long)(g_hs.submitted - (uint64_t)n));
+         g_hs.gap_max_us = 0;
+         g_hs.trap_max_us = 0;
+@@ -1038,6 +1125,51 @@ void mcpx_apu_pace_rendered(MCPXAPUState *d)
+     d->next_frame_time_us += EP_FRAME_US;
+ }
+ 
++/* RECOMP_APU_PROFILE=1: once a second, where the frame thread's time went
++ * (microseconds per second of wall clock) and how many 32-sample frames it
++ * rendered (1500 a second keeps up with 48 kHz). */
++static int s_prof_on = -1;
++extern int64_t g_vpp_fetch_us, g_vpp_hrtf_us, g_vpp_lpf_us;
++extern unsigned g_vpp_voices, g_vpp_3d, g_vpp_hrtf;
++extern int g_vpp_on;
++static struct {
++    int64_t t0, wait, vp, dsp, mon, irq, relock, ack;
++    int64_t mwait, mvp, mmon, mirq, mrelock, mack, mloop, loop0;
++    unsigned frames, render, trapped, held, light, yields;
++} s_prof;
++#define PROF_NOW() qemu_clock_get_us(QEMU_CLOCK_REALTIME)
++#define PMAX(m, dt) do { int64_t _d = (dt); if (_d > s_prof.m) s_prof.m = _d; } while (0)
++static void prof_line(void)
++{
++    int64_t now = PROF_NOW();
++    if (!s_prof.t0) { s_prof.t0 = now; return; }
++    if (now - s_prof.t0 < 1000000) return;
++    {
++        double k = 1e6 / (double)(now - s_prof.t0);
++        apu_log("[APU-PROF] frames %u/s (render %u trapped %u held %u light %u)"
++                " us/s: wait %.0f vp %.0f dsp %.0f mon %.0f irq %.0f relock %.0f ack %.0f\n",
++                (unsigned)(s_prof.frames * k), (unsigned)(s_prof.render * k),
++                (unsigned)(s_prof.trapped * k), (unsigned)(s_prof.held * k),
++                (unsigned)(s_prof.light * k),
++                s_prof.wait * k, s_prof.vp * k, s_prof.dsp * k, s_prof.mon * k,
++                s_prof.irq * k, s_prof.relock * k, s_prof.ack * k);
++    }
++    {
++        double k = 1e6 / (double)(now - s_prof.t0);
++        double fr = s_prof.render ? (double)s_prof.render : 1.0;
++        apu_log("[APU-PROF]   voices/frame %.1f (3d %.1f, hrtf %.1f) us/s: fetch %.0f lpf+hrtf %.0f (hrtf %.0f)\n",
++                g_vpp_voices / fr, g_vpp_3d / fr, g_vpp_hrtf / fr,
++                g_vpp_fetch_us * k, g_vpp_lpf_us * k, g_vpp_hrtf_us * k);
++        g_vpp_voices = g_vpp_3d = g_vpp_hrtf = 0;
++        g_vpp_fetch_us = g_vpp_hrtf_us = g_vpp_lpf_us = 0;
++    }
++    apu_log("[APU-PROF]   max us: loop %lld wait %lld vp %lld mon %lld irq %lld relock %lld ack %lld\n",
++            (long long)s_prof.mloop, (long long)s_prof.mwait, (long long)s_prof.mvp, (long long)s_prof.mmon,
++            (long long)s_prof.mirq, (long long)s_prof.mrelock, (long long)s_prof.mack);
++    memset(&s_prof, 0, sizeof(s_prof));
++    s_prof.t0 = now;
++}
++
+ static void throttle(MCPXAPUState *d)
+ {
+     int64_t start_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+@@ -1081,9 +1213,18 @@ static void se_frame(MCPXAPUState *d)
+     float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+     memset(mixbins, 0, sizeof(mixbins));
+ 
+-    mcpx_apu_vp_frame(d, mixbins);
+-    mcpx_apu_dsp_frame(d, mixbins);
+-    mcpx_apu_monitor_frame(d);
++    {
++        int64_t a = s_prof_on ? PROF_NOW() : 0, b, c;
++        mcpx_apu_vp_frame(d, mixbins);
++        b = s_prof_on ? PROF_NOW() : 0;
++        mcpx_apu_dsp_frame(d, mixbins);
++        c = s_prof_on ? PROF_NOW() : 0;
++        mcpx_apu_monitor_frame(d);
++        if (s_prof_on) {
++            s_prof.vp += b - a; s_prof.dsp += c - b; s_prof.mon += PROF_NOW() - c;
++            PMAX(mvp, b - a); PMAX(mmon, PROF_NOW() - c);
++        }
++    }
+ 
+     d->ep_frame_div++;
+ 
+@@ -1169,6 +1310,21 @@ static void apu_irq_stats_line(void)
+ static void *mcpx_apu_frame_thread(void *arg)
+ {
+     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
++
++#if defined(_WIN32)
++    /* Above the title's threads, as an audio thread should be. It sleeps
++     * most of each period, but at normal priority every wake-up queued
++     * behind the game's busy threads when cores were few (a handheld, a
++     * low-power laptop): on two cores it rendered 1,380 frames a second
++     * of the 1,500 needed while idle 70% of the time, and the device ran
++     * dry. RECOMP_APU_PRIORITY=0 leaves it at normal. */
++    {
++        const char *e = getenv("RECOMP_APU_PRIORITY");
++        if (!(e && e[0] == '0'))
++            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++    }
++#endif
++
+     qemu_mutex_lock(&d->lock);
+ 
+     while (!qatomic_read(&d->exiting)) {
+@@ -1186,7 +1342,11 @@ static void *mcpx_apu_frame_thread(void *arg)
+         /* Always run the audio output loop — the software mixer and test tone
+          * need continuous frame delivery regardless of APU register state.
+          * The VP/DSP pipeline (se_frame) only runs when registers allow it. */
++        if (s_prof_on < 0)
++            g_vpp_on = s_prof_on = apu_env_on("RECOMP_APU_PROFILE");
++        int64_t pt = s_prof_on ? PROF_NOW() : 0;
+         throttle(d);
++        if (s_prof_on) { s_prof.wait += PROF_NOW() - pt; PMAX(mwait, PROF_NOW() - pt); pt = PROF_NOW(); }
+         int div0 = d->ep_frame_div;
+ 
+         /* The doorbell ack stands in for the GP DSP, which on hardware runs
+@@ -1195,12 +1355,20 @@ static void *mcpx_apu_frame_thread(void *arg)
+          * forever to post its next command: Burnout 3 stalls in
+          * sub_002F805E polling the same doorbell it was acked on at init. */
+         mcpx_apu_dsp_ack_poll(d);
++        if (s_prof_on) { s_prof.ack += PROF_NOW() - pt; PMAX(mack, PROF_NOW() - pt); }
+ 
+         int kind = mcpx_apu_frame_kind(d, qemu_clock_get_us(QEMU_CLOCK_REALTIME));
+         bool fe_trapped = kind == APU_FRAME_TRAPPED;
+         bool seq_held = kind == APU_FRAME_HELD;
+ 
+         hs_trap(fe_trapped || seq_held);
++        if (s_prof_on) {
++            s_prof.frames++;
++            if (kind == APU_FRAME_RENDER) s_prof.render++;
++            else if (fe_trapped) s_prof.trapped++;
++            else if (seq_held) s_prof.held++;
++            else s_prof.light++;
++        }
+ 
+         if (kind == APU_FRAME_RENDER) {
+             /* Full pipeline: VP voices → DSP → monitor → waveOut */
+@@ -1263,7 +1431,9 @@ static void *mcpx_apu_frame_thread(void *arg)
+             update_irq(d);
+             d->set_irq = false;
+         }
++        if (s_prof_on) pt = PROF_NOW();
+         apu_deliver_irq(d);
++        if (s_prof_on) { s_prof.irq += PROF_NOW() - pt; PMAX(mirq, PROF_NOW() - pt); }
+         apu_irq_stats_line();
+ 
+         /* Let the guest in once per frame.
+@@ -1276,9 +1446,17 @@ static void *mcpx_apu_frame_thread(void *arg)
+          * thread starved there indefinitely: Burnout 3 froze on its vehicle
+          * select, blocked in voice_lock at raised IRQL, which in turn held
+          * off every USB interrupt. */
++        if (s_prof_on) pt = PROF_NOW();
+         qemu_mutex_unlock(&d->lock);
+         SwitchToThread();
+         qemu_mutex_lock(&d->lock);
++        if (s_prof_on) {
++            int64_t n_ = PROF_NOW();
++            s_prof.relock += n_ - pt; PMAX(mrelock, n_ - pt);
++            if (s_prof.loop0) PMAX(mloop, n_ - s_prof.loop0);
++            prof_line();
++            s_prof.loop0 = n_;
++        }
+         if (fe_trapped &&
+             (qatomic_read(&d->regs[NV_PAPU_FECTL]) &
+              NV_PAPU_FECTL_FEMETHMODE_TRAPPED)) {
+@@ -1501,6 +1679,29 @@ uint64_t mcpx_apu_mmio_read(MCPXAPUState *d, uint64_t addr, unsigned int size)
  void mcpx_apu_mmio_write(MCPXAPUState *d, uint64_t addr, uint64_t val, unsigned int size)
  {
      if (!d) return;
@@ -83,7 +346,7 @@ index a6a3657..00225ed 100644
  }
  
 diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
-index bd36f2a..9e944cd 100644
+index bd36f2a..6dda6d1 100644
 --- a/src/apu/apu_dsp.c
 +++ b/src/apu/apu_dsp.c
 @@ -25,6 +25,7 @@
@@ -251,7 +514,7 @@ index eb33b70..50767c2 100644
  
      struct {
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index 94e57da..ca66fd5 100644
+index 94e57da..a3adb94 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -80,6 +80,13 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
@@ -485,7 +748,36 @@ index 94e57da..ca66fd5 100644
                      fval = int32_to_float(ival);
                      break;
                  default:
-@@ -1541,6 +1651,11 @@ static void voice_process(MCPXAPUState *d,
+@@ -1409,6 +1519,11 @@ done:
+  * Voice processing (main per-voice function)
+  * ============================================================ */
+ 
++/* RECOMP_APU_PROFILE: read by apu_core.c's once-a-second line. */
++int64_t g_vpp_fetch_us, g_vpp_hrtf_us, g_vpp_lpf_us;
++unsigned g_vpp_voices, g_vpp_3d, g_vpp_hrtf;
++int g_vpp_on;
++
+ static void voice_process(MCPXAPUState *d,
+                           float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
+                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
+@@ -1477,6 +1592,8 @@ static void voice_process(MCPXAPUState *d,
+         }
+     } else {
+         int empty = 0;
++        int64_t pf0 = g_vpp_on ? qemu_clock_get_us(QEMU_CLOCK_REALTIME) : 0;
++        if (g_vpp_on) { g_vpp_voices++; if (v < MCPX_HW_MAX_3D_VOICES) g_vpp_3d++; }
+         for (int sample_count = 0; sample_count < NUM_SAMPLES_PER_FRAME;) {
+             int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+@@ -1491,6 +1608,7 @@ static void voice_process(MCPXAPUState *d,
+             if (count == 0 && ++empty > 4) break;
+             sample_count += count;
+         }
++        if (g_vpp_on) g_vpp_fetch_us += qemu_clock_get_us(QEMU_CLOCK_REALTIME) - pf0;
+     }
+ 
+     int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+@@ -1541,6 +1659,11 @@ static void voice_process(MCPXAPUState *d,
      }
  
      if (voice_should_mute(v)) return;
@@ -497,7 +789,30 @@ index 94e57da..ca66fd5 100644
  
      /* Low-pass filter */
      int fmode = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_MISC,
-@@ -1697,13 +1812,48 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1551,6 +1674,7 @@ static void voice_process(MCPXAPUState *d,
+     } else {
+         lpf = stereo ? (fmode == 1) : (fmode & 1) != 0;
+     }
++    int64_t pl0 = g_vpp_on ? qemu_clock_get_us(QEMU_CLOCK_REALTIME) : 0;
+     if (lpf) {
+         for (int ch = 0; ch < 2; ch++) {
+             int16_t fc = (int16_t)voice_get_mask(
+@@ -1582,11 +1706,14 @@ static void voice_process(MCPXAPUState *d,
+             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
+         if (hrtf_handle != HRTF_NULL_HANDLE) {
++            int64_t ph0 = g_vpp_on ? qemu_clock_get_us(QEMU_CLOCK_REALTIME) : 0;
+             hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
++            if (g_vpp_on) { g_vpp_hrtf_us += qemu_clock_get_us(QEMU_CLOCK_REALTIME) - ph0; g_vpp_hrtf++; }
+             output_channels = 2;
+         }
+     }
+ 
++    if (g_vpp_on) g_vpp_lpf_us += qemu_clock_get_us(QEMU_CLOCK_REALTIME) - pl0;
+     /* Mix into bins */
+     for (int b = 0; b < 8; b++) {
+         float g = ea_value;
+@@ -1697,13 +1824,48 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
                   * idle voice in the same frame would overwrite FEDECPARAM
                   * before the ISR has read the first. The rest trap on later
                   * frames, after the ISR has resumed the front end. */
@@ -548,7 +863,7 @@ index 94e57da..ca66fd5 100644
                  voice_spin_unlock(d, v);
              }
              d->regs[current] = d->regs[next];
-@@ -1774,6 +1924,8 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
+@@ -1774,6 +1936,8 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
      memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
      memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
      memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
@@ -558,10 +873,20 @@ index 94e57da..ca66fd5 100644
          hrtf_filter_init(&d->vp.filters[v].hrtf);
      }
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
-index e725646..b7d41e0 100644
+index e725646..2b49a71 100644
 --- a/src/apu/apu_xaudio2.c
 +++ b/src/apu/apu_xaudio2.c
-@@ -116,6 +116,15 @@ int xa2_init(void)
+@@ -51,6 +51,9 @@ static int xa2_env_int(const char *name, int def, int lo, int hi)
+     return v;
+ }
+ 
++/* apu_core.c: a log line written without the CRT stream lock. */
++void apu_log(const char *fmt, ...);
++
+ static IXAudio2               *g_xa2 = NULL;
+ static IXAudio2MasteringVoice *g_xa2_master = NULL;
+ static IXAudio2SourceVoice    *g_xa2_source = NULL;
+@@ -116,6 +119,15 @@ int xa2_init(void)
          goto fail;
      }
  
@@ -577,6 +902,15 @@ index e725646..b7d41e0 100644
      hr = IXAudio2SourceVoice_Start(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
      if (FAILED(hr)) {
          fprintf(stderr, "[XA2] Start failed: 0x%08lX\n", hr);
+@@ -240,7 +252,7 @@ int xa2_queued_samples(void)
+             g_xa2_underruns++;
+             if (now - g_xa2_underrun_logged >= 1000) {
+                 g_xa2_underrun_logged = now;
+-                fprintf(stderr, "[XA2] underrun x%u\n", g_xa2_underruns);
++                apu_log("[XA2] underrun x%u\n", g_xa2_underruns);
+             }
+         }
+     } else {
 diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
 index 2991d89..0c14283 100644
 --- a/src/kernel/kernel_file.c
@@ -638,7 +972,7 @@ index 2991d89..0c14283 100644
              IoStatusBlock->Status = STATUS_NO_MORE_FILES;
              return STATUS_NO_MORE_FILES;
 diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
-index 3c719cf..af0d405 100644
+index 3c719cf..a39e232 100644
 --- a/src/kernel/kernel_path.c
 +++ b/src/kernel/kernel_path.c
 @@ -645,6 +645,38 @@ translate:
@@ -681,7 +1015,7 @@ index 3c719cf..af0d405 100644
           * the join above leaves a trailing separator -- which CreateFileW
           * rejects even with FILE_FLAG_BACKUP_SEMANTICS, turning an existing
 diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
-index 87788ed..624b417 100644
+index 87788ed..2b9e14c 100644
 --- a/src/kernel/nv2a_backend.h
 +++ b/src/kernel/nv2a_backend.h
 @@ -29,6 +29,8 @@

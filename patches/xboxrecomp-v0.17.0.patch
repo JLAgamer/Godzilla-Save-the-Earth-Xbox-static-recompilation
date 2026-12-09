@@ -2167,7 +2167,7 @@ index 5fab4c3..3f83d87 100644
      if (*slot) {
          s_seen[*slot - 1].count++;
 diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
-index c7fd25d..3473f97 100644
+index c7fd25d..2017e7f 100644
 --- a/src/kernel/nv2a_vsh_interp.c
 +++ b/src/kernel/nv2a_vsh_interp.c
 @@ -43,6 +43,8 @@ static int      s_const_trace = -1;      /* RECOMP_VSH_DUMP: constant traffic */
@@ -2235,7 +2235,7 @@ index c7fd25d..3473f97 100644
              } else if (d->oaddr == 0) {
                  write_masked(regs[12].v, src, d->omask);
              } else if (d->oaddr < 13) {
-@@ -707,3 +718,58 @@ static int vsh_run_fields(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out
+@@ -707,3 +718,90 @@ static int vsh_run_fields(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out
      }
      return 0;
  }
@@ -2294,8 +2294,40 @@ index c7fd25d..3473f97 100644
 +    *rev = s_const_revision;
 +    return (const float (*)[4])s_const;
 +}
++
++/* ---- a game's rollback (xbox_Nv2aStateSave in nv2a_pb_exec.c) ----------- */
++
++typedef struct {
++    uint32_t program[NV2A_VSH_SLOTS][4];
++    float    cnst[NV2A_VSH_CONSTANTS][4];
++    uint32_t load_slot, load_word, start_slot, const_load, const_word, cxt_write;
++} VshSnapshot;
++
++size_t nv2a_vsh_state_size(void) { return sizeof(VshSnapshot); }
++
++void nv2a_vsh_state_save(void *buf)
++{
++    VshSnapshot *s = (VshSnapshot *)buf;
++    memcpy(s->program, s_program, sizeof s_program);
++    memcpy(s->cnst, s_const, sizeof s_const);
++    s->load_slot = s_load_slot; s->load_word = s_load_word; s->start_slot = s_start_slot;
++    s->const_load = s_const_load; s->const_word = s_const_word; s->cxt_write = s_cxt_write;
++}
++
++/* The revisions move on rather than go back, so every decoded or exported
++ * copy of the program and constants is made again. */
++void nv2a_vsh_state_load(const void *buf)
++{
++    const VshSnapshot *s = (const VshSnapshot *)buf;
++    memcpy(s_program, s->program, sizeof s_program);
++    memcpy(s_const, s->cnst, sizeof s_const);
++    s_load_slot = s->load_slot; s_load_word = s->load_word; s_start_slot = s->start_slot;
++    s_const_load = s->const_load; s_const_word = s->const_word; s_cxt_write = s->cxt_write;
++    s_program_revision++;
++    s_const_revision++;
++}
 diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
-index 8acb0af..166dcc7 100644
+index 8acb0af..830d198 100644
 --- a/src/kernel/nv2a_vsh_interp.h
 +++ b/src/kernel/nv2a_vsh_interp.h
 @@ -35,6 +35,7 @@ typedef struct {
@@ -2306,7 +2338,7 @@ index 8acb0af..166dcc7 100644
  } Nv2aVshOutput;
  
  void nv2a_vsh_set_load_slot(uint32_t slot);           /* _PROGRAM_LOAD      */
-@@ -58,4 +59,11 @@ const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
+@@ -58,4 +59,16 @@ const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
  void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word);
  void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4]);
  
@@ -2316,6 +2348,11 @@ index 8acb0af..166dcc7 100644
 + * program cannot run there (none loaded, or it writes c[] per vertex). */
 +int nv2a_vsh_export_program(uint32_t out[][8], uint32_t *ninstr, uint32_t *rev);
 +const float (*nv2a_vsh_export_constants(uint32_t *rev))[4];
++
++/* A game's rollback: program memory, constants and the upload cursors. */
++size_t nv2a_vsh_state_size(void);
++void   nv2a_vsh_state_save(void *buf);
++void   nv2a_vsh_state_load(const void *buf);
 +
  #endif
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
